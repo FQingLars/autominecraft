@@ -28,8 +28,8 @@
 
 2. Клонируйте репозиторий:
    ```bash
-   git clone https://github.com/ваш-ник/minecraft-autoinstall.git
-   cd minecraft-autoinstall
+   git clone https://github.com/FQingLars/autominecraft.git
+   cd autominecraft
    ```
 
 3. Отредактируйте `config.ini`, указав желаемый никнейм, версию игры и движок (`vanilla` или `fabric`):
