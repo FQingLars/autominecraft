@@ -8,7 +8,8 @@ from configparser import ConfigParser
 config = ConfigParser()
 config.read("config.ini")
 NICKNAME = config.get("NAMES", "nickname", fallback="Player")
-VERSION = config.get("VERSION", "minecraft", fallback="1.21.11")
+VERSION = config.get("VERSION", "version", fallback="1.21.11")
+MODENGINE = config.get("VERSION", "modengine", fallback="vanilla")
 
 MC_DIR = Path(".")
 META_FILE = MC_DIR / f"{VERSION}.json"
@@ -75,7 +76,6 @@ for i, (name, obj_meta) in enumerate(objects.items(), 1):
     target_file.parent.mkdir(parents=True, exist_ok=True)
     if not target_file.exists():
         url = f"https://resources.download.minecraft.net/{prefix}/{hash_val}"
-        print(f"[{i}/{total}] {name}")
         try:
             urllib.request.urlretrieve(url, target_file)
         except Exception as e:
@@ -100,23 +100,64 @@ def matches_rules(rules):
             return False
     return True
 
+def maven_to_path(name: str) -> str:
+    parts = name.split(":")
+    group, artifact, version = parts[0], parts[1], parts[2]
+    classifier = parts[3] if len(parts) > 3 else None
+    filename = f"{artifact}-{version}{('-' + classifier) if classifier else ''}.jar"
+    return "/".join(group.split(".")) + f"/{artifact}/{version}/{filename}"
 
 natives_dir = MC_DIR / "natives"
 lib_dir = MC_DIR / "libraries"
 natives_dir.mkdir(exist_ok=True)
 lib_dir.mkdir(exist_ok=True)
 
-for lib in meta["libraries"]:
+fabric_profile = None
+if MODENGINE == "fabric":
+    print(f"Получаем профиль Fabric для {VERSION}...")
+    fabric_meta_url = f"https://meta.fabricmc.net/v2/versions/loader/{VERSION}"
+    with urllib.request.urlopen(fabric_meta_url) as resp:
+        fabric_loaders = json.load(resp)
+        if not fabric_loaders:
+            raise ValueError(f"Нет версий Fabric для {VERSION}")
+        loader_version = fabric_loaders[0]["loader"]["version"]
+
+    fabric_profile_url = f"https://meta.fabricmc.net/v2/versions/loader/{VERSION}/{loader_version}/profile/json"
+    with urllib.request.urlopen(fabric_profile_url) as resp:
+        fabric_profile = json.load(resp)
+
+    meta["mainClass"] = fabric_profile.get("mainClass", "net.fabricmc.loader.impl.launch.knot.KnotClient")
+    all_libs = meta["libraries"] + fabric_profile["libraries"]
+    print(fabric_profile["libraries"])
+else:
+    all_libs = meta["libraries"]
+
+for lib in all_libs:
     if not matches_rules(lib.get("rules", [])):
         continue
 
     if "downloads" in lib and "artifact" in lib["downloads"]:
         art = lib["downloads"]["artifact"]
+        url = art["url"]
         path = lib_dir / art["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
-            print(f"Библиотека: {art['path']}")
-            urllib.request.urlretrieve(art["url"].strip(), path)
+            print(f"Скачиваем: {name or path.name}")
+            urllib.request.urlretrieve(url, path)
+    elif "name" in lib and "url" in lib:
+        name = lib["name"]
+        base_url = lib["url"].strip()
+        rel_path = maven_to_path(name)
+        url = base_url.rstrip("/") + "/" + rel_path
+        path = lib_dir / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            print(f"Скачиваем: {name or path.name}")
+            urllib.request.urlretrieve(url, path)
+    else:
+        print(f"⚠️ Пропущена библиотека: {lib.get('name', lib)}")
+        continue
+
 
     if "natives" in lib:
         native_key = lib["natives"].get("linux")
@@ -126,7 +167,6 @@ for lib in meta["libraries"]:
                 native_path = lib_dir / native_art["path"]
                 native_path.parent.mkdir(parents=True, exist_ok=True)
                 if not native_path.exists():
-                    print(f"Native: {native_art['path']}")
                     urllib.request.urlretrieve(native_art["url"].strip(), native_path)
                 with zipfile.ZipFile(native_path) as zf:
                     for member in zf.namelist():
@@ -134,12 +174,17 @@ for lib in meta["libraries"]:
                             zf.extract(member, natives_dir)
 
 classpath = []
-for lib in meta["libraries"]:
+for lib in all_libs:
     if not matches_rules(lib.get("rules", [])):
         continue
+
     if "downloads" in lib and "artifact" in lib["downloads"]:
         art = lib["downloads"]["artifact"]
         classpath.append(str(lib_dir / art["path"]))
+
+    elif "name" in lib:
+        path = lib_dir / maven_to_path(lib["name"])
+        classpath.append(str(path))
 
 classpath.append(str(MC_DIR / "client.jar"))
 cp_str = ":".join(classpath)
